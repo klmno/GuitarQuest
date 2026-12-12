@@ -14,7 +14,7 @@
       this.level = level;
       const s = store.settings();
       this.mode = opts.mode || s.mode;
-      this.setup = { tuning: s.tuning, capo: s.capo };
+      this.setup = { tuning: s.tuning, capo: +s.capo || 0 };
       this.a4 = s.a4 || 440;
       this.lockPos = opts.lockPos != null ? opts.lockPos : null;
       this.parsed = N.parseLevel(level, { setup: this.setup, pos: this.lockPos != null ? this.lockPos : undefined });
@@ -37,7 +37,10 @@
     get spb() { return 60 / (this.bpm * this.tempo); }
     get waitMode() { return this.mode === 'beginner' || this.lock; }
     beatToTime(b) { return this.anchor.t + (b - this.anchor.beat) * this.spb; }
-    timeToBeat(t) { return this.anchor.beat + (t - this.anchor.t) / this.spb; }
+    timeToBeat(t) {
+      const a = this.wrap && t < this.wrap.t ? this.wrap.from : this.anchor;   // before a loop wrap: still the old pass
+      return a.beat + (t - a.t) / this.spb;
+    }
     expMidis(ev) { return N.midis(ev, this.setup); }
     toMidi(f) { return T.freqToMidi(f, this.a4); }
 
@@ -56,7 +59,7 @@
       this.lastChordHit = null; this.heard = null;
       const startBeat = this.loop ? this.loop.a : 0;
       const countBeats = store.settings().countIn && !this.waitMode ? this.bpb : 0;
-      this.anchor = { t: a.ctx.currentTime + 0.3 + countBeats * this.spb, beat: startBeat };
+      this.anchor = { t: a.ctx.currentTime + 0.3 + countBeats * this.spb, beat: startBeat }; this.wrap = null;
       this.schedBeat = Math.floor(startBeat) - countBeats;
       this.schedTarget = this.targets.findIndex((e) => e.beat >= startBeat);
       if (this.schedTarget < 0) this.schedTarget = this.targets.length;
@@ -79,7 +82,7 @@
       const now = A().ctx.currentTime;
       const pos = Math.max(this.loop ? this.loop.a : 0, (this.pausedAt || 0) - 1); // back up one beat
       this.instances = this.instances.filter((x) => x.res);
-      this.anchor = { t: now + 0.4, beat: pos };
+      this.anchor = { t: now + 0.4, beat: pos }; this.wrap = null;
       this.schedBeat = Math.ceil(pos);
       this.schedTarget = this.targets.findIndex((e) => e.beat >= pos);
       if (this.schedTarget < 0) this.schedTarget = this.targets.length;
@@ -119,7 +122,11 @@
       f = GQ.clamp(f, 0.4, 1.6);
       if (this.state === 'playing' && !this.waitMode && A().ctx) {
         const now = A().ctx.currentTime;
-        this.anchor = { t: now, beat: this.timeToBeat(now) };
+        if (this.wrap && now < this.wrap.t) {   // a loop wrap is pending: move it with the new tempo
+          const beat = this.timeToBeat(now), left = (this.wrap.t - now) * this.tempo / f;
+          this.wrap.from = { t: now, beat }; this.wrap.t = now + left;
+          this.anchor = { t: now + left, beat: this.anchor.beat };
+        } else this.anchor = { t: now, beat: this.timeToBeat(now) };
       }
       this.tempo = f;
       this.emit('tempo', this.bpm * f);
@@ -135,7 +142,7 @@
         this.nextIdx = this.targets.findIndex((e) => !this.results.has(e.i) && e.beat >= pos - 0.01);
         if (this.nextIdx < 0) this.nextIdx = this.targets.length;
       } else { // continue in time from here
-        this.anchor = { t: now + 0.15, beat: pos };
+        this.anchor = { t: now + 0.15, beat: pos }; this.wrap = null;
         this.schedBeat = Math.ceil(pos);
         this.schedTarget = this.targets.findIndex((e) => e.beat >= pos);
         if (this.schedTarget < 0) this.schedTarget = this.targets.length;
@@ -173,10 +180,11 @@
             const tWrap = this.beatToTime(this.loop.b);
             this.pendingPass = { t: tWrap, pass: this.pass };
             this.pass++;
+            // the wrap is scheduled up to a beat ahead: the display and the results stay with the old pass until then
+            this.wrap = { t: tWrap, from: this.anchor, clear: true };
             this.anchor = { t: tWrap, beat: this.loop.a };
             this.schedBeat = Math.floor(this.loop.a);
             this.schedTarget = this.targets.findIndex((e) => e.beat >= this.loop.a);
-            for (const e of this.targets) if (e.beat >= this.loop.a && e.beat < this.loop.b) this.results.delete(e.i);
             continue;
           }
           const b = this.schedBeat;
@@ -193,20 +201,28 @@
           while (this.schedTarget >= 0 && this.schedTarget < this.targets.length && this.targets[this.schedTarget].beat < b + 1 &&
                  (!this.loop || this.targets[this.schedTarget].beat < this.loop.b)) {
             const ev = this.targets[this.schedTarget++];
-            if (ev.beat < b) continue;
             this.instances.push({ ev, time: this.beatToTime(ev.beat), win: SC.window(this.mode, ev) / 1000, pass: this.pass, res: null });
           }
           this.schedBeat = b + 1;
         }
         // misses
+        // (a note is matched at its onset time minus the calibration offset, so it can arrive that much later)
+        const off = Math.max(0, a.offsetSec());
         for (const x of this.instances) {
           if (x.res) continue;
-          const grace = x.ev.kind === 'chord' ? 0.3 : 0.08;
-          if (x.bend && now < x.time + x.ev.dur * this.spb + 0.1) continue;
+          const grace = (x.ev.kind === 'chord' ? 0.3 : 0.08) + off;
+          if (x.bend && now < x.time + x.ev.dur * this.spb + 0.1 + off) continue;
           if (now > x.time + x.win + grace) {
             if (x.bend) this.resolveBend(x); else this.resolve(x, { state: 'miss', points: 0 });
           }
         }
+        // loop wrap reached: clear the old pass's results (not ones the new pass already has)
+        if (this.wrap && this.wrap.clear && this.loop && now >= this.wrap.t - 0.05) {
+          this.wrap.clear = false;
+          const fresh = new Set(this.instances.filter((x) => x.pass === this.pass && x.res).map((x) => x.ev.i));
+          for (const e of this.targets) if (e.beat >= this.loop.a && e.beat < this.loop.b && !fresh.has(e.i)) this.results.delete(e.i);
+        }
+        if (this.wrap && !this.wrap.clear && now > this.wrap.t + 1) this.wrap = null;
         // loop pass finished
         if (this.pendingPass && now > this.pendingPass.t + 0.45) this.finishPass();
         if (!this.loop && now > this.beatToTime(this.totalBeats) + 0.6) this.finish();
@@ -228,7 +244,20 @@
       const mf = this.toMidi(m.freq);
       return { midi: Math.round(mf), cents: Math.round((mf - Math.round(mf)) * 100), name: T.midiName(mf), freq: m.freq, conf: m.conf };
     }
+    // The detector could not decide between two pitches (a string picked again while it rings, or a
+    // note on one of its harmonics): take the second one when that is the note the lesson expects.
+    preferExpected(m) {
+      const mid = (f) => Math.round(this.toMidi(f));
+      let want;
+      if (this.waitMode) { const tg = this.targets[this.nextIdx]; want = tg && tg.kind === 'note' ? [this.expMidis(tg)[0]] : []; }
+      else {
+        const t = m.onsetTime - A().offsetSec();
+        want = this.instances.filter((x) => !x.res && x.ev.kind === 'note' && Math.abs(t - x.time) <= x.win).map((x) => this.expMidis(x.ev)[0]);
+      }
+      return !want.includes(mid(m.freq)) && want.includes(mid(m.alt)) ? Object.assign({}, m, { freq: m.alt, alt: m.freq }) : m;
+    }
     onNote(m) {
+      if (m.alt) m = this.preferExpected(m);
       const h = this.heardInfo(m);
       this.heard = h;
       this.emit('heard', h);
@@ -377,7 +406,7 @@
       if (!next) { this.finish(); return; }
       if (this.mode !== 'beginner') return; // practice lock keeps the tempo feel
       const now = A().ctx.currentTime;
-      this.anchor = { t: now, beat: Math.max(tg.beat, next.beat - 1) };
+      this.anchor = { t: now, beat: Math.max(tg.beat, next.beat - 1) }; this.wrap = null;
     }
 
     // ---------- tuning drift (REQ-DET-9) ----------

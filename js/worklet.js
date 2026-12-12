@@ -14,9 +14,11 @@
  *   - noise-floor measurement on request                               REQ-DET-7
  *   - a 12-bin chroma vector over the 150 ms after each onset           REQ-DET-5
  *   - the level decay after each onset (short decay = palm mute)       REQ-DET-10
- *   - notes still ringing when a new note is picked are cancelled with comb filters tuned to
- *     their periods before the new pitch is measured, and the chroma of a new strum uses only
- *     the energy that the strum added (positive spectral difference)
+ *   - notes still ringing when a new note is picked (single notes or a whole strummed chord) are
+ *     removed before the new pitch is measured: a linear predictor learned from the 150 ms before
+ *     the onset puts a notch on every partial that was sounding. The plain and the cleaned signal
+ *     are compared, so a string picked again, or a note an octave above a ringing one, is still
+ *     told apart. The chroma of a new strum uses only the energy that the strum added.
  *
  * Input processing options (Settings > Guitar input > Note detection; setOptions message):
  *   hum      0 | 50 | 60    notch filters at the mains frequency and its first harmonics
@@ -26,7 +28,7 @@
  *                           so it still finds a soft note picked while louder ones ring.
  *            'energy'       the jump in first-difference energy (the original detector)
  *   sens     'low' | 'normal' | 'high'      onset threshold
- *   ring     'off' | 'normal' | 'strong'    how many ringing notes are cancelled, and for how long
+ *   ring     'off' | 'normal'   removal of notes that still ring (an older saved 'strong' counts as normal)
  *   pitchLp  true | false   1.5 kHz low-pass before YIN (fewer octave errors on bright or driven tone)
  *   confirm  2 | 3          readings that must agree before a note is reported
  */
@@ -133,19 +135,26 @@ function guitarQuestWorklet() {
       for (let i = 0; i < this.fftN; i++) { let r = 0; for (let b = 0; b < bits; b++) r |= ((i >> b) & 1) << (bits - 1 - b); this.rev[i] = r; }
       this.envEarly = 0; this.envLate = 0; this.envLateN = 0;
 
-      // ringing-note cancellation
-      this.recent = [];                 // recent stable notes {period (decimated samples), frame}
-      this.cancel = [];                 // periods to cancel after the latest onset
-      this.cancelAt = -1e12; this.cancelFor = Math.round(2.5 * this.sr);
-      this.MAXC = 3; this.combGain = 0.98; this.preSub = 0.7;
-      this.ext = new Float32Array(this.frameLen + 5 * (this.tauMax + 3));
-      this.ext2 = new Float32Array(this.ext.length);
-      this.frameC = new Float32Array(this.frameLen);
+      // what was ringing before the last onset (chroma: its spectrum)
+      this.preSub = 0.7;
       this.preMag = new Float32Array(this.fftN / 2); this.hasPre = false;
 
       // low-passed copy of the decimated signal for pitch detection (pitchLp)
       this.ringP = new Float32Array(this.ringSize);
       this.agree = 0;
+      // what was ringing before the last onset, learned as a linear predictor (see learnRinging)
+      this.lpcLow = 12; this.lpcGamma = 0.9;            // broad spectral shape put back after the predictor
+      this.lpcN = Math.min(3600, Math.round(0.15 * this.srd)); this.lpcReg = 1e-4;
+      this.roseBy = 1.6; this.roseShare = 0.5;          // half of a note's harmonics 2 dB stronger after the onset = picked (again)
+      this.rosePost = new Float64Array(8); this.rosePre = new Float64Array(8);
+      this.octave = 0.1;                                // octave check margin on the YIN dip
+      this.ringE = new Float32Array(this.ringSize);     // the signal with the ringing notes removed
+      this.frameC = new Float32Array(this.frameLen);
+      this.lpcMax = 256;
+      this.lpc = new Float64Array(this.lpcMax + 1); this.lpcR = new Float64Array(this.lpcMax + 1); this.lpcT = new Float64Array(this.lpcMax + 1);
+      this.lpcEnv = new Float64Array(this.lpcLow + 1);
+      this.lpcBuf = new Float64Array(this.ringSize);
+      this.lpcOn = false; this.lpcP = 0; this.src = 'plain';
       // recent block energies (first difference), to place a spectral-flux onset on the attack
       this.blockE = new Float32Array(16); this.blockF = new Float64Array(16); this.blockPos = 0;
       // spectral flux: 1024-point frames (~43 ms) every hop, quarter-tone filterbank 60 Hz .. 5 kHz
@@ -182,8 +191,10 @@ function guitarQuestWorklet() {
       const hz = +o.hum || 0;
       this.notches = hz ? [1, 2, 3, 4].map((k) => new Biquad(rbj('notch', hz * k, this.sr, 18))).filter((b, k) => hz * (k + 1) < 0.45 * this.sr) : [];
       this.plp = o.pitchLp ? new Biquad(rbj('lp', 1500, this.srd, 0.707)) : null;
-      const R = { off: [0, 0, 0.98, 0], normal: [3, 2.5, 0.98, 0.7], strong: [5, 4, 0.99, 0.85] }[o.ring] || [3, 2.5, 0.98, 0.7];
-      this.MAXC = R[0]; this.cancelFor = Math.round(R[1] * this.sr); this.combGain = R[2]; this.preSub = R[3];
+      // ring: predictor order (0 = off) and how much of the earlier spectrum is taken off a new strum's chroma
+      const R = { off: [0, 0], normal: [128, 0.7] }[o.ring] || [128, 0.7];
+      this.lpcP = Math.min(this.lpcMax, o.lpc != null ? +o.lpc : R[0]); this.preSub = R[1];   // o.lpc: for tests/detect-bench.js
+      if (!this.lpcP) { this.lpcOn = false; this.src = 'plain'; }
       this.confirmN = +o.confirm === 3 ? 3 : 2;
       this.fluxDelta = { low: FLUX_DELTA.low, normal: FLUX_DELTA.normal, high: FLUX_DELTA.high }[o.sens] || FLUX_DELTA.normal;
       this.energyK = { low: 6, normal: 4, high: 2.8 }[o.sens] || 4;
@@ -246,6 +257,7 @@ function guitarQuestWorklet() {
           this.decPhase = 0;
           this.ring[this.ringPos] = y;
           this.ringP[this.ringPos] = this.plp ? this.plp.run(y) : y;
+          if (this.lpcOn) this.ringE[this.ringPos] = this.residual(this.ringPos);
           if (this.chromaPos >= 0) {
             this.chromaBuf[this.chromaPos++] = y;
             if (this.chromaPos >= this.chromaN) this.finishChroma();
@@ -326,10 +338,8 @@ function guitarQuestWorklet() {
       this.onsetFrame = frame;
       this.awaiting = true;
       this.chromaPos = 0; this.chromaOnset = frame;
-      this.recent = this.recent.filter((r) => frame - r.frame < 3 * this.sr);
-      this.cancel = this.MAXC ? this.recent.slice(-this.MAXC).map((r) => r.period).filter((P) => this.stillRinging(P, late)) : [];
-      this.cancelAt = frame;
       this.capturePre(late);
+      this.learnRinging(late);
       this.envEarly = rms; this.envLate = 0; this.envLateN = 0;
       this.prevEst = null; this.agree = 0;
       this.port.postMessage({ type: 'onset', frame, time: frame / this.sr, rmsDb: toDb(rms) });
@@ -395,6 +405,53 @@ function guitarQuestWorklet() {
       this.fireOnset(frame, this.recentRms, Math.round((frameNow - frame) / this.dec));
     }
 
+    // one sample of the signal with the ringing notes predicted away
+    residual(pos) {
+      const a = this.lpc, x = this.ringP, mask = this.ringSize - 1, p = this.lpcP;
+      let e = x[pos];
+      for (let k = 1; k <= p; k++) e -= a[k] * x[(pos - k) & mask];
+      // put the broad tone back (the predictor also flattens the spectrum, which would leave mostly hiss)
+      const c = this.lpcEnv, y = this.ringE;
+      for (let k = 1; k <= this.lpcLow; k++) e += c[k] * y[(pos - k) & mask];
+      return e;
+    }
+    // Learn what is ringing just before an onset as a linear predictor (autocorrelation method,
+    // Levinson-Durbin). Its error filter has a notch on every partial that was sounding, whatever
+    // the number of strings and however inharmonic, so what it lets through is the new note.
+    learnRinging(late) {
+      this.lpcOn = false; this.src = 'plain';
+      const p = this.lpcP;
+      if (!p) return;
+      const mask = this.ringSize - 1, skip = (late || 0) + 48;
+      const n = Math.min(this.lpcN, this.decWritten - skip, this.ringSize - skip - 1);
+      if (n < 4 * p) return;
+      const b = this.lpcBuf, x = this.ringP;
+      let q = (this.ringPos - skip - n) & mask, sq = 0;
+      for (let i = 0; i < n; i++) { const v = x[q]; sq += v * v; b[i] = v * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / (n - 1))); q = (q + 1) & mask; }
+      if (Math.sqrt(sq / n) < this.gateLin * 0.5) return;       // nothing was ringing
+      const r = this.lpcR, a = this.lpc, t = this.lpcT;
+      for (let k = 0; k <= p; k++) { let s = 0; for (let i = k; i < n; i++) s += b[i] * b[i - k]; r[k] = s; }
+      r[0] *= 1 + this.lpcReg;
+      let err = r[0];
+      a[0] = 1;
+      for (let i = 1; i <= p; i++) {
+        let acc = r[i];
+        for (let j = 1; j < i; j++) acc -= a[j] * r[i - j];
+        const k = acc / err;
+        for (let j = 1; j < i; j++) t[j] = a[j] - k * a[i - j];
+        for (let j = 1; j < i; j++) a[j] = t[j];
+        a[i] = k;
+        err *= 1 - k * k;
+        if (!(err > 0)) return;
+        if (i === this.lpcLow) { let g = 1; for (let j = 1; j <= i; j++) { g *= this.lpcGamma; this.lpcEnv[j] = a[j] * g; } }
+      }
+      this.lpcOn = true;
+      // the frames that straddle the onset need the residual of the samples already written
+      const back = Math.min(this.frameLen + skip + 64, this.decWritten - p - 1, this.ringSize - p - 2);
+      for (let j = back + this.lpcLow; j > back; j--) this.ringE[(this.ringPos - j) & mask] = 0;
+      for (let j = back; j >= 1; j--) { const pos = (this.ringPos - j) & mask; this.ringE[pos] = this.residual(pos); }
+    }
+
     // magnitude spectrum of the 150 ms before an onset: what was already ringing
     capturePre(late) {
       const n = this.chromaN, mask = this.ringSize - 1, skip = late || 0;
@@ -423,23 +480,11 @@ function guitarQuestWorklet() {
     }
 
     finishChroma() {
-      const N = this.fftN, n = this.chromaN, re = this.re, im = this.im, rev = this.rev;
-      for (let i = 0; i < N; i++) { const v = i < n ? this.chromaBuf[i] * this.hann[i] : 0; re[rev[i]] = v; im[rev[i]] = 0; }
-      for (let size = 2; size <= N; size <<= 1) {
-        const half = size >> 1, step = -2 * Math.PI / size;
-        for (let start = 0; start < N; start += size) {
-          for (let k = 0; k < half; k++) {
-            const a = step * k, wr = Math.cos(a), wi = Math.sin(a);
-            const i = start + k, j = i + half;
-            const tr = wr * re[j] - wi * im[j], ti = wr * im[j] + wi * re[j];
-            re[j] = re[i] - tr; im[j] = im[i] - ti; re[i] += tr; im[i] += ti;
-          }
-        }
-      }
+      const N = this.fftN;
       const chroma = new Array(12).fill(0);
       let total = 0;
       const mags = this.mags || (this.mags = new Float32Array(N / 2));
-      for (let k = 0; k < N / 2; k++) mags[k] = Math.sqrt(re[k] * re[k] + im[k] * im[k]);
+      this.fftMag(mags);
       // keep only what the strum added, unless that removes almost everything (same chord again)
       if (this.hasPre && this.preSub > 0) {
         let all = 0, added = 0;
@@ -480,42 +525,61 @@ function guitarQuestWorklet() {
       const rms = Math.sqrt(e / W);
       const open = rms > this.gateLin * 0.7;
       if (!open) {
-        if (this.gateOpen) { this.curMidi = null; this.legatoRun = 0; }
+        if (this.gateOpen) { this.curMidi = null; this.legatoRun = 0; this.lpcOn = false; this.src = 'plain'; }
         this.gateOpen = false; this.lastPitch = null;
         return;
       }
       this.gateOpen = true;
       this.analyses++;
 
-      // Notes still ringing from before the last onset: comb-filter them out (x[n] - g*x[n-P] removes
-      // a note of period P and all its harmonics) so the new note is measured on its own.
-      let a = f;
-      this.usedCancel = false;
-      if (this.cancel.length && frameNow - this.cancelAt < this.cancelFor) {
-        const K = this.cancel.length, ext = len + K * (this.tauMax + 3);
-        if (this.decWritten >= ext) {
-          const x = this.ext;
-          let q = (this.ringPos - ext) & mask;
-          for (let j = 0; j < ext; j++) { x[j] = ring[q]; q = (q + 1) & mask; }
-          let start = 0;
-          for (const P of this.cancel) {
-            const Pi = Math.floor(P), fr = P - Pi, s0 = start + Pi + 1;
-            const g = this.combGain;
-            for (let j = ext - 1; j >= s0; j--) x[j] -= g * (x[j - Pi] * (1 - fr) + x[j - Pi - 1] * fr);
-            start = s0;
-          }
-          const fc = this.frameC;
-          for (let j = 0; j < len; j++) fc[j] = x[ext - len + j];
-          let ec = 0;
-          for (let j = 0; j < W; j++) { const v = fc[off + this.tauMax + j]; ec += v * v; }
-          // if the comb removed nearly everything, the new note shares its period with a ringing
-          // note (a repeat or an octave): measure the plain signal instead
-          if (ec > 0.12 * e) { a = fc; this.usedCancel = true; }
+      // The plain signal, and (when notes were ringing before the last onset) the signal with those
+      // notes predicted away. While a new note is awaited both are measured and compared.
+      const pf = this.yin(f, off, this.octave, W, this.tauMin, this.tauMax, this.srd), pc = this.yConf;
+      let freq = pf, conf = pc, src = 'plain', ringing = false, alt = 0;
+      const fc = this.frameC;
+      let haveRes = false;
+      const residual = () => {
+        if (!haveRes) { let q = (this.ringPos - len) & mask; const re = this.ringE; for (let j = 0; j < len; j++) { fc[j] = re[q]; q = (q + 1) & mask; } haveRes = true; }
+        return this.yin(fc, off, this.octave, W, this.tauMin, this.tauMax, this.srd);
+      };
+      if (this.lpcOn && this.awaiting) {
+        const rf = residual(), rc = this.yConf;
+        const rok = rc >= this.confMin, pok = pc >= this.confMin;
+        const k = rok && pok ? Math.round(rf / pf) : 0;
+        if (rok && pok && k >= 2 && k <= 8 && Math.abs(rf / (k * pf) - 1) < 0.03) {
+          // The cleaned signal says k times the plain pitch. Either the plain pitch is a ringing note and
+          // the new note sits on its k-th harmonic, or the ringing string itself was picked again (then
+          // the predictor removes most of it and only upper partials are left). Picked again = its
+          // other harmonics grew at the onset.
+          const r = this.rose(pf, k, frameNow);
+          if (r < 0) return;                       // too early to tell
+          ringing = true;
+          if (r) { alt = rf; } else { freq = rf; conf = rc; src = 'res'; }
+        } else if (rok && pok && Math.abs(toMidi(rf) - toMidi(pf)) > 0.5) {
+          // two different answers: the plain one wins if that note itself was picked (its harmonics grew),
+          // otherwise it is a note ringing on and the cleaned signal has the new one
+          const r = this.rose(pf, 0, frameNow);
+          if (r < 0) return;
+          if (!r) { freq = rf; conf = rc; src = 'res'; }
+        } else if (rok) { freq = rf; conf = rc; src = 'res'; }
+        else if (pok) {
+          // nothing clear in the cleaned signal: the plain pitch counts only if it is new or grew (picked again)
+          if (this.rose(pf, 0, frameNow) <= 0) conf = 0;
         }
+      } else if (this.lpcOn && this.src === 'res') {
+        freq = residual(); conf = this.yConf; src = 'res';
+      } else if (this.lpcOn && this.legatoRun >= 2 && pc >= this.confMin) {
+        // a slur is only believed when the cleaned signal shows it too (else it is an older note, still ringing)
+        const rf = residual();
+        if (this.yConf < this.confMin || Math.abs(toMidi(rf) - toMidi(pf)) > 0.5) { this.legatoRun = 0; conf = 0; }
       }
+      this.lastPitch = { f: freq, conf, frame: frameNow };
+      this.track(freq, conf, frameNow, src, ringing, alt);
+    }
 
-      // YIN difference function on window a[off .. off+W+tau]
-      const d = this.d, tMax = this.tauMax;
+    // YIN on a[off .. off+W+tau]: returns the frequency, leaves the confidence (0..1) in this.yConf
+    yin(a, off, margin, W, tMin, tMax, sr) {
+      const d = this.d;
       d[0] = 0;
       for (let tau = 1; tau <= tMax + 1; tau++) {
         let s = 0;
@@ -534,78 +598,79 @@ function guitarQuestWorklet() {
       }
       // absolute threshold, then walk to the local minimum
       let tau = -1;
-      for (let t = this.tauMin; t <= tMax; t++) {
+      for (let t = tMin; t <= tMax; t++) {
         if (d[t] < this.yinThresh) {
           while (t + 1 <= tMax && d[t + 1] < d[t]) t++;
           tau = t; break;
         }
       }
       if (tau < 0) {  // no dip under the threshold: take the global minimum, low confidence
-        let best = this.tauMin;
-        for (let t = this.tauMin + 1; t <= tMax; t++) if (d[t] < d[best]) best = t;
+        let best = tMin;
+        for (let t = tMin + 1; t <= tMax; t++) if (d[t] < d[best]) best = t;
         tau = best;
       }
-      // The comb could not be used because the new note shares its period with a ringing one.
-      // If the plain signal points at a ringing note's period P, the new note is usually P/2, P/3
-      // or P/4 (an octave or more above): take the shortest of those with a clear dip.
-      // The comb could not be used because the new note shares its period with a ringing one.
-      // If the plain signal points at a ringing note's period P, the new note is usually P/2, P/3
-      // or P/4 (an octave or more above): take the shortest of those with a clear dip.
-      if (!this.usedCancel && this.cancel.length && frameNow - this.cancelAt < this.cancelFor) {
-        const tied = this.cancel.some((P) => { const m = Math.round(tau / P); return m >= 1 && Math.abs(tau - m * P) < 0.03 * tau; });
-        if (tied) {
-          for (let k = 4; k >= 2; k--) {
-            const c = Math.round(tau / k);
-            if (c < this.tauMin + 1) continue;
-            let bi = c;
-            for (let t = Math.max(this.tauMin, c - 2); t <= Math.min(tMax, c + 2); t++) if (d[t] < d[bi]) bi = t;
-            if (d[bi] < 0.35) { tau = bi; break; }
-          }
+      // Octave check: a dip at a half or a third of the period that is nearly as deep is the real
+      // period (what is left of other notes can make the longer one look slightly better).
+      if (margin > 0) {
+        for (let k = 4; k >= 2; k--) {
+          const c = Math.round(tau / k);
+          if (c < tMin + 1) continue;
+          let bi = c;
+          for (let t = Math.max(tMin, c - 2); t <= Math.min(tMax, c + 2); t++) if (d[t] < d[bi]) bi = t;
+          if (d[bi] < d[tau] + margin && d[bi] <= d[bi - 1] && d[bi] <= d[bi + 1]) { tau = bi; break; }
         }
       }
       // parabolic interpolation
       let bt = tau;
       if (tau > 1 && tau < tMax + 1) {
-        const a = d[tau - 1], b = d[tau], c = d[tau + 1];
-        const den = a - 2 * b + c;
-        if (den > 1e-12) bt = tau + 0.5 * (a - c) / den;
+        const x = d[tau - 1], y = d[tau], z = d[tau + 1];
+        const den = x - 2 * y + z;
+        if (den > 1e-12) bt = tau + 0.5 * (x - z) / den;
       }
-      const freq = this.srd / bt;
-      const conf = Math.max(0, Math.min(1, 1 - d[tau]));
-      this.lastPitch = { f: freq, conf, frame: frameNow };
-      this.track(freq, conf, frameNow);
+      this.yConf = Math.max(0, Math.min(1, 1 - d[tau]));
+      return sr / bt;
     }
 
-    // true when this pitch could also be a note that was still ringing (same pitch, or 2x/3x/4x apart):
-    // the lesson then treats a mismatch as "unclear" instead of a wrong note (REQ-DET-6)
-    relatedToRinging(freq) {
-      const per = this.srd / freq;
-      return this.cancel.some((P) => {
-        for (let k = 1; k <= 4; k++) {
-          if (Math.abs(per * k - P) < 0.03 * P || Math.abs(P * k - per) < 0.03 * per) return true;
+    // Did the harmonics of `freq` grow at the last onset? Compares their power in equal windows before
+    // and after it; harmonics that are multiples of `skipK` are left out (they may belong to a new note
+    // an octave or more above). 1 = grew (the note is new, or was picked again), 0 = unchanged (it was
+    // only ringing on), -1 = not enough signal after the onset yet.
+    rose(freq, skipK, frameNow) {
+      const since = Math.round((frameNow - this.onsetFrame) / this.dec) - 24;
+      const n = Math.min(since, 1024), mask = this.ringSize - 1, x = this.ringP;
+      if (n < 256 || n < 2.2 * this.srd / freq) return -1;
+      const preEnd = since + 24 + 72;                // the "before" window ends 3 ms ahead of the onset
+      if (preEnd + n >= this.ringSize) return 0;      // the "before" window is no longer in the buffer
+      const havePre = this.decWritten >= preEnd + n;
+      // each harmonic is judged on its own: a new note a fifth or a third away shares only a few of them
+      const po = this.rosePost, pr = this.rosePre;
+      let cnt = 0, top = 0;
+      for (let h = 1; h <= 8 && h * freq < 2500; h++) {
+        if (skipK >= 2 && h % skipK === 0) continue;
+        const w = 2 * Math.PI * h * freq / this.srd, cw = Math.cos(w), sw = Math.sin(w);
+        let c = 1, sn = 0, re1 = 0, im1 = 0, re0 = 0, im0 = 0;
+        let q1 = (this.ringPos - n) & mask, q0 = (this.ringPos - preEnd - n) & mask;
+        for (let i = 0; i < n; i++) {
+          const win = 0.5 - 0.5 * Math.cos(2 * Math.PI * (i + 0.5) / n);
+          const v1 = x[q1] * win; re1 += v1 * c; im1 += v1 * sn;
+          if (havePre) { const v0 = x[q0] * win; re0 += v0 * c; im0 += v0 * sn; }
+          const c2 = c * cw - sn * sw; sn = c * sw + sn * cw; c = c2;
+          q1 = (q1 + 1) & mask; q0 = (q0 + 1) & mask;
         }
-        return false;
-      });
-    }
-    // Is a note of period P audible just before the onset? (level above the gate and periodic at P)
-    stillRinging(P, late) {
-      const mask = this.ringSize - 1, n = 512, Pi = Math.floor(P), fr = P - Pi, skip = late || 0;
-      if (this.decWritten < n + P + 2 + skip) return false;
-      let xy = 0, xx = 0, yy = 0;
-      for (let j = 1; j <= n; j++) {
-        const i0 = (this.ringPos - j - skip) & mask;
-        const x = this.ring[i0];
-        const y = this.ring[(i0 - Pi) & mask] * (1 - fr) + this.ring[(i0 - Pi - 1) & mask] * fr;
-        xy += x * y; xx += x * x; yy += y * y;
+        po[cnt] = re1 * re1 + im1 * im1; pr[cnt] = re0 * re0 + im0 * im0;
+        if (po[cnt] > top) top = po[cnt];
+        cnt++;
       }
-      if (Math.sqrt(xx / n) < this.gateLin * 0.5) return false;
-      return xy / Math.sqrt(xx * yy + 1e-20) > 0.5;
+      let used = 0, up = 0;
+      for (let i = 0; i < cnt; i++) {
+        if (po[i] < 0.01 * top) continue;            // too weak to count
+        used++;
+        if (po[i] > this.roseBy * pr[i]) up++;
+      }
+      return used && up >= this.roseShare * used ? 1 : 0;
     }
-    remember(freq, frame) {
-      this.recent.push({ period: this.srd / freq, frame });
-      if (this.recent.length > 6) this.recent.shift();
-    }
-    track(freq, conf, frameNow) {
+
+    track(freq, conf, frameNow, src, ringing, alt) {
       if (conf < this.confMin || freq < this.minF || freq > this.maxF) return;
       const m = toMidi(freq);
       const windowFrames = (this.W + this.tauMax) * this.dec;
@@ -617,23 +682,21 @@ function guitarQuestWorklet() {
           this.awaiting = false;
           this.curMidi = Math.round(m);
           this.legatoRun = 0;
-          const ringing = this.relatedToRinging(freq);
-          this.remember(freq, frameNow);
+          this.src = src;
           this.port.postMessage({ type: 'note', onsetFrame: this.onsetFrame, onsetTime: this.onsetFrame / this.sr, frame: frameNow,
-            detectMs: (frameNow - this.onsetFrame) / this.sr * 1000, freq, conf, legato: false, ringing });
+            detectMs: (frameNow - this.onsetFrame) / this.sr * 1000, freq, conf, legato: false, ringing, alt: alt || undefined });
         }
         this.prevEst = m;
         return;
       }
       // sustaining: a stable new pitch without a pick attack = legato change (slide, hammer-on...)
       if (this.curMidi == null) { this.curMidi = Math.round(m); return; }
-      if (Math.abs(m - this.curMidi) > 0.6) {
+      // (slurs move a few frets; a jump of more than an octave is what is left of an older note)
+      if (Math.abs(m - this.curMidi) > 0.6 && Math.abs(m - this.curMidi) < 12.6) {
         if (this.legatoRun > 0 && Math.abs(m - this.legatoMidi) < 0.3) this.legatoRun++;
         else { this.legatoRun = 1; this.legatoMidi = m; }
-        if (this.legatoRun >= 3 && frameNow - this.cancelAt < this.cancelFor && this.relatedToRinging(freq)) { this.legatoRun = 0; return; } // an old note still ringing, not a slur
         if (this.legatoRun >= 3) {
           this.curMidi = Math.round(m); this.legatoRun = 0;
-          this.remember(freq, frameNow);
           this.port.postMessage({ type: 'note', onsetFrame: null, onsetTime: frameNow / this.sr, frame: frameNow, detectMs: null, freq, conf, legato: true });
         }
       } else this.legatoRun = 0;

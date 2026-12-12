@@ -9,11 +9,14 @@
   let learning = null;
 
   CT.learn = function (action) { learning = action; CT.emit('learning', action); };
+  CT.cancel = function () { learning = null; };
   document.addEventListener('keydown', (e) => {
     const tag = (e.target && e.target.tagName) || '';
     if (learning) {
+      if (/^(Shift|Control|Alt|Meta|CapsLock|Fn)/.test(e.key)) return; // wait for a real key
       e.preventDefault();
-      if (e.code !== 'Escape') {
+      // Tab and Enter stay free for moving around the page (as in js/shortcuts.js)
+      if (e.code !== 'Escape' && e.code !== 'Tab' && e.code !== 'Enter') {
         const keys = Object.assign({}, store.settings().keys);
         for (const k of Object.keys(keys)) keys[k] = keys[k].filter((c) => c !== e.code); // one key, one action
         keys[learning] = [e.code];
@@ -29,7 +32,12 @@
     if (/INPUT|SELECT|TEXTAREA/.test(tag) && e.code !== 'PageDown' && e.code !== 'PageUp') return;
     const keys = store.settings().keys;
     for (const [action, codes] of Object.entries(keys)) {
-      if (codes.includes(e.code)) { e.preventDefault(); CT.emit('action', action); return; }
+      if (codes.includes(e.code)) {
+        e.preventDefault();
+        // a held key repeats: only the tempo steps should
+        if (!e.repeat || action === 'slower' || action === 'faster') CT.emit('action', action);
+        return;
+      }
     }
   });
 

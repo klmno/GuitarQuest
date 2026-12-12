@@ -27,7 +27,7 @@
   // ---------- header helpers ----------
   function parseFraction(s) {
     const m = /^\s*(\d+)\s*\/\s*(\d+)\s*$/.exec(s);
-    return m ? +m[1] / +m[2] : null;
+    return m && +m[1] > 0 && +m[2] > 0 ? +m[1] / +m[2] : null;   // 1/0 or 0/8 is not a length
   }
   function parseMeter(s) {
     s = (s || '').trim();
@@ -37,6 +37,7 @@
     const m = /^(\d+(?:\+\d+)*)\s*\/\s*(\d+)/.exec(s);
     if (!m) return null;
     const num = m[1].split('+').reduce((a, b) => a + +b, 0);
+    if (!(num > 0) || !(+m[2] > 0)) return null;
     return { num, den: +m[2], value: num / +m[2] };
   }
   function parseTempo(s) {
@@ -48,7 +49,8 @@
   // key signature: {acc: {F:1,...}, name, error}
   function parseKey(s) {
     const out = { acc: {}, name: 'C' };
-    let str = String(s || '').replace(/(clef|middle|transpose|octave|stafflines)\s*=\s*\S+/gi, '').trim();
+    // clef words after the key ("K:G treble") say nothing about the notes
+    let str = String(s || '').replace(/(clef|middle|transpose|octave|stafflines)\s*=\s*\S+/gi, '').replace(/\b(treble|bass|alto|tenor|perc|none)\b[-+]?\d*/gi, (w, a, at) => (at === 0 ? w : '')).trim();
     if (!str || /^none$/i.test(str) || /^HP$/i.test(str) || /^Hp$/.test(str)) return out;
     const m = /^([A-G])([#b]?)\s*([A-Za-z]*)/.exec(str);
     if (!m) { out.error = 'Cannot read the key "' + s + '"'; return out; }
@@ -342,7 +344,13 @@
             if (k === 'L') { const u = parseFraction(v); if (u) curUnit = u; else err(line, 'L: needs a fraction such as 1/8'); }
             if (k === 'Q') { const b = parseTempo(v); if (b) els.push({ kind: 'tempo', bpm: b }); }
             if (k === 'I') directive(v, line);
-            i += inl[0].length; continue;
+            i += inl[0].length;
+            if (k === 'V') {   // only the first voice is played: skip an inline second voice up to the next [V:] or the end of the line
+              const id = v.split(/\s+/)[0];
+              if (voice === null) voice = id;
+              if (id !== voice) { warn(line, 'Only the first voice is played'); const nx = s.indexOf('[V:', i); i = nx < 0 ? s.length : nx; }
+            }
+            continue;
           }
           const end = /^\[([1-9])/.exec(s.slice(i));
           if (end) { els.push({ kind: 'ending', n: +end[1], line }); i += end[0].length; continue; }
@@ -374,7 +382,7 @@
         }
         if (c === 'Z' || c === 'X') {
           i++; const m = /^\d*/.exec(s.slice(i)); i += m[0].length;
-          const bars = m[0] ? +m[0] : 1;
+          const bars = Math.min(m[0] ? +m[0] : 1, 64);   // a typo such as Z9999999 must not freeze the page
           for (let b = 0; b < bars; b++) { pushSound({ kind: 'rest', dur: meter.value * 4, line }); if (b < bars - 1) els.push({ kind: 'bar', line }); }
           continue;
         }
@@ -419,7 +427,10 @@
     // ---------- ties ----------
     const seq = [];
     for (const e of played) {
-      const last = seq[seq.length - 1];
+      // the note before, looking back over bar lines: a tie may cross one
+      let li = seq.length - 1;
+      while (li >= 0 && seq[li].kind !== 'note' && seq[li].kind !== 'rest') li--;
+      const last = seq[li];
       if (e.kind === 'note' && last && last.kind === 'note' && last.tie && last.midis.join() === e.midis.join()) {
         last.dur += e.dur; last.tie = e.tie; continue;
       }

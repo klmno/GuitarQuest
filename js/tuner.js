@@ -18,7 +18,7 @@
   };
   TU.isTuned = function () {
     const s = store.settings(), p = TU.passed;
-    return !!(p && p.tuning === s.tuning && (p.device === GQ.audio.key() || p.deviceId === GQ.audio.deviceId) && Date.now() - p.at < 3 * 3600e3);
+    return !!(p && p.tuning === s.tuning && (p.a4 || 440) === (s.a4 || 440) && (p.device === GQ.audio.key() || p.deviceId === GQ.audio.deviceId) && Date.now() - p.at < 3 * 3600e3);
   };
   // passing the tuning check completes level 1.1 "Tune up"
   TU.creditLevel = function () {
@@ -26,7 +26,7 @@
     if (!r || !r.stars) store.recordRun({ level: 'u1-1', score: 100, stars: 3, accuracy: 100, timingMs: null, unclear: 0, mode: 'tuner', scored: true });
   };
   TU.markPassed = function () {
-    TU.passed = { at: Date.now(), deviceId: GQ.audio.deviceId, device: GQ.audio.key(), tuning: store.settings().tuning };
+    TU.passed = { at: Date.now(), deviceId: GQ.audio.deviceId, device: GQ.audio.key(), tuning: store.settings().tuning, a4: store.settings().a4 || 440 };
     GQ.storage.set('tuned', TU.passed);
     TU.creditLevel();
     TU.emit('passed', TU.passed);

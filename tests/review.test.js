@@ -1,0 +1,31 @@
+// Bugs found in the 1.18.0 review: ABC and tab reading, profile import, capo.
+const { load } = require('./harness.js');
+const GQ = load('util','theory','chords','notation','abc','tab','store');
+const A = GQ.abc, H='X:1\nT:t\nM:4/4\nL:1/4\n';
+const notes=(r)=>r.events.filter(e=>e.kind!=='rest').map(e=>e.dur);
+let failed=0;
+const ok=(c,t)=>{ if(!c) failed++; console.log((c?'ok   ':'FAIL ')+t); };
+let r=A.parse(H+'K:C\nE2 E2-|E4|'); ok(notes(r).length===2, 'tie across a bar line merges: '+JSON.stringify(notes(r)));
+const t0=Date.now(); r=A.parse(H+'K:C\nZ9999999|E'); ok(Date.now()-t0<500,'Z9999999 does not freeze ('+(Date.now()-t0)+' ms)');
+r=A.parse('X:1\nT:t\nM:4/0\nL:1/4\nK:C\nE'); ok(r.problems.some(p=>/meter/i.test(p.text||p.msg||JSON.stringify(p))),'M:4/0 is reported');
+r=A.parse('X:1\nT:t\nM:4/4\nL:1/0\nK:C\nE'); ok(r.problems.length>0,'L:1/0 is reported');
+r=A.parse(H+'K:G treble\nE F G A|'); ok(!r.problems.some(p=>/mode/i.test(JSON.stringify(p))),'K:G treble is accepted');
+r=A.parse(H+'K:Ador\nE F G A|'); ok(!r.problems.some(p=>/error/.test(p.kind||'')&&/K:/.test(JSON.stringify(p))),'K:Ador still works');
+r=A.parse(H+'K:C\n[V:1] E4|\n[V:2] c4|'); ok(notes(r).length===1,'inline [V:2] is skipped: '+notes(r).length+' note(s)');
+const T=GQ.tab;
+const tab=(top)=>['e|-----0-----|','B|-----------|','G|-----------|','D|-----------|','A|-----------|','E|--3--------|'].join('\n')+'\n'+top;
+r=T.parse(tab('  development'));
+ok(!r.events.some(e=>e.tech&&e.tech.pm),'"development" under a block is not a palm mute');
+r=T.parse(tab('  PM-------|'));
+ok(r.events.some(e=>e.tech&&e.tech.pm),'a real PM line still mutes');
+r=T.parse(['E|--3--------|','A|-----------|','D|-----------|','G|-----------|','B|-----------|','E|-----0-----|'].join('\n'));
+const first=r.events.find(e=>e.kind!=='rest'); ok(first&&first.notes[0].string===6,'capital labels, low E on top: first note on string '+(first&&first.notes[0].string));
+r=T.parse(['e|-12h15p12-15p12h15-17b19r17p15-|','B|-------------------------------|','G|-------------------------------|','D|-------------------------------|','A|-------------------------------|','E|-------------------------------|'].join('\n'));
+ok(!r.problems.some(p=>/six string/.test(JSON.stringify(p))),'a dense string line is read as tab');
+// import
+const S=GQ.store;
+let p=S.importData(JSON.stringify({app:'GuitarQuest',profile:{name:'A',history:{},days:5,settings:{tuning:'banjo',capo:'3',a4:44}}}));
+const st=S.settings(); ok(Array.isArray(S.profile().history)&&st.tuning==='standard'&&st.capo===3&&st.a4===415,'a malformed import is repaired: '+JSON.stringify({t:st.tuning,capo:st.capo,a4:st.a4}));
+ok(GQ.theory.midiAt(6,3,{tuning:'standard',capo:st.capo})===46,'capo 3: string 6 fret 3 = MIDI 46');
+console.log(failed ? failed + ' review check(s) failed' : 'review fixes OK');
+process.exitCode = failed ? 1 : 0;

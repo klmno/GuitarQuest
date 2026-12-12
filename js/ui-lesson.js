@@ -38,7 +38,7 @@
     const lockBtn = h('button.btn', { 'data-sk': 'lock', onclick: () => setLock(!(lesson ? lesson.lock : s.practiceLock)), title: 'Hold on each note until it is played' }, 'Lock');
     const loopBtn = h('button.btn', { 'data-sk': 'loop', onclick: () => { loopBar.hidden = !loopBar.hidden; loopBtn.classList.toggle('on', !loopBar.hidden); } }, '⟲ Loop');
     const viewBtns = ['fretboard', 'highway', 'tab', 'staff'].map((k) => h('button.btn.small', { class: views[k] ? 'on' : '', onclick: (e) => { views[k] = !views[k]; e.target.classList.toggle('on', views[k]); layout(); } }, { fretboard: 'Fretboard', highway: 'Highway', tab: 'Tab', staff: 'Notation' }[k]));
-    const posSel = hasPitchTokens ? h('select', { title: 'Position lock (REQ-POS-4)', onchange: (e) => { lockPos = e.target.value === '' ? null : +e.target.value; store.setSetting('positionLock', lockPos != null); build(); } },
+    const posSel = hasPitchTokens ? h('select', { title: 'Position lock (REQ-POS-4)', onchange: (e) => { lockPos = e.target.value === '' ? null : +e.target.value; store.setSetting('positionLock', lockPos != null); fw = fretWin(); build(); } },
       h('option', { value: '' }, 'Any position'), ...[0, 2, 5, 7, 9, 12].map((p) => h('option', { value: p, selected: lockPos === p }, p === 0 ? 'Open position' : 'Position ' + p))) : null;
     const toolbar = h('div.toolbar', null, playBtn, againBtn, listenBtn, h('span.sep'),
       UI.modeSeg((m) => { mode = m; if (lesson && lesson.state === 'playing') lesson.stop(); build(); }), h('span.sep'),
@@ -220,7 +220,7 @@
           run.step < 100 && run.rawScore >= GQ.steps.CLEAR && !run.inputProblem
             ? h('button.btn.primary', { 'data-sk': 'nextstep', onclick: () => setStep(run.step + 10) }, `Next step: ${run.step + 10}% of the notes →`) : null,
           next ? h('button.btn' + (run.step < 100 ? '' : '.primary'), { 'data-sk': 'next', onclick: () => UI.go('#/lesson/' + next.id) }, level.practice ? 'Next exercise →' : 'Next level →') : null,
-          h('button.btn.ghost', { 'data-sk': 'close', onclick: () => { overlay.remove(); overlay = null; } }, 'Close'))));
+          h('button.btn.ghost', { 'data-sk': 'close', onclick: () => { clearTimeout(autoTimer); overlay.remove(); overlay = null; } }, 'Close'))));
       document.body.append(overlay);
       drawSteps();
       if (run.step < 100 && run.rawScore >= GQ.steps.CLEAR && !run.inputProblem && store.settings().autoAdvance) {
@@ -234,7 +234,9 @@
     }
 
     // ---------- drawing ----------
-    const fw = R.fretWindow(N.parseLevel(level, { pos: lockPos != null ? lockPos : undefined }).events, lockPos, lockPos != null ? lockPos + 4 : null);
+    // the frets the board shows: follows the position lock
+    const fretWin = () => R.fretWindow(N.parseLevel(level, { pos: lockPos != null ? lockPos : undefined }).events, lockPos, lockPos != null ? lockPos + 4 : null);
+    let fw = fretWin();
     UI.draw = function (now) {
       if (!lesson) return;
       const st = store.settings(), size = st.displaySize || 1, lefty = st.leftHanded, flip = st.flipStrings;

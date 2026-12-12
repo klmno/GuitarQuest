@@ -38,7 +38,8 @@
     else { const t = /\s{2,}(\S.*)$/.exec(body); if (t) { trail = t[1]; body = body.slice(0, t.index); } }
     if ((body.match(/-/g) || []).length < 3) return null;
     if (!/^[-0-9|xXhpbr/\\~().<>^v=*sSt:\s]*$/.test(body)) return null;
-    if ((body.match(/-/g) || []).length < body.replace(/\s/g, '').length * 0.4) return null;
+    // mostly dashes, unless it is clearly a string line (a label and a bar line): fast runs leave few dashes
+    if (!(m && m[1] && /\|/.test(body)) && (body.match(/-/g) || []).length < body.replace(/\s/g, '').length * 0.4) return null;
     return { label: m && m[1] ? m[1] : '', body, trail: trail.trim() };
   }
 
@@ -130,7 +131,7 @@ E|-0-0-------------|-0-0-------------|-0-0-------------|-0---------------|
       // own tabs, or a PM line right above the block, as many tabs on the web write it
       const notes = [];
       if (start > 0 && pmLine(lines[start - 1]) && !used.has(start - 1)) notes.push(lines[start - 1]);
-      while (i < lines.length && lines[i].trim() && !stringLine(lines[i]) && !HEADER.test(lines[i])) used.add(i), notes.push(lines[i]), i++;
+      while (i < lines.length && lines[i].trim() && !stringLine(lines[i]) && !HEADER.test(lines[i])) { used.add(i); if (pmLine(lines[i])) notes.push(lines[i]); i++; }   // only real PM lines: "development" or "120 bpm" are text
       i--;
       if (rows.length !== 6) { err(start + 1, `A tab block needs six string lines, one per string; this one has ${rows.length}.`); continue; }
       blocks.push({ line: start + 1, rows, notes });
@@ -151,7 +152,8 @@ E|-0-0-------------|-0-0-------------|-0-0-------------|-0---------------|
 
     for (const b of blocks) {
       const labels = b.rows.map((r) => r.label);
-      const lowOnTop = labels[0] === 'E' && labels[5] === 'e';
+      // low E on top: E..e, or all capitals E A D G B E (A second from the top, B second from the bottom)
+      const lowOnTop = (labels[0] === 'E' && labels[5] === 'e') || (/^a$/i.test(labels[1]) && /^b$/i.test(labels[4]));
       const strOf = (k) => (lowOnTop ? 6 - k : k + 1);
       if (!labelsChecked && labels.every(Boolean)) {
         labelsChecked = true;
