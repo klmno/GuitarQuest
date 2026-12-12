@@ -31,17 +31,23 @@
   }
   function migrate(p) {
     p.settings = Object.assign(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)), p.settings || {});
+    p.settings.capo = +p.settings.capo || 0;   // was saved as text ("3") before 1.18.0, which broke every expected pitch
     p.settings.views = Object.assign({}, DEFAULT_SETTINGS.views, p.settings.views || {});
     p.settings.keys = Object.assign({}, DEFAULT_SETTINGS.keys, p.settings.keys || {});
-    for (const k of ['levels', 'days', 'misses', 'chordMisses', 'changes']) p[k] = p[k] || {};
-    p.history = p.history || []; p.minutes = p.minutes || 0;
+    // an imported or damaged profile can hold anything: keep only the shapes the app works with
+    const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+    for (const k of ['levels', 'days', 'misses', 'chordMisses', 'changes']) p[k] = obj(p[k]);
+    p.history = Array.isArray(p.history) ? p.history : []; p.minutes = +p.minutes || 0;
+    if (typeof p.name !== 'string' || !p.name.trim()) p.name = 'Player';
+    if (!GQ.theory.TUNINGS[p.settings.tuning]) p.settings.tuning = 'standard';
+    p.settings.a4 = GQ.clamp(+p.settings.a4 || 440, 415, 466);
     if (!p.color) p.color = COLORS[GQ.hash(p.id || p.name || '') % COLORS.length];
     return p;
   }
 
   let profiles = S.get('profiles', null);
   let current = null;
-  if (!profiles || !profiles.length) {
+  if (!Array.isArray(profiles) || !profiles.length) {
     const p = blankProfile('Player 1');
     profiles = [{ id: p.id, name: p.name }];
     S.set('profiles', profiles); S.set('p.' + p.id, p); S.set('active', p.id);
@@ -58,7 +64,11 @@
   };
   store.profile = () => current || store.load();
   store.settings = () => store.profile().settings;
-  store.save = function () { if (current) S.set('p.' + current.id, current); };
+  let fullTold = false;
+  store.save = function () {
+    if (!current || S.set('p.' + current.id, current) || fullTold) return;
+    fullTold = true; store.emit('storage-full');   // said once: progress is no longer being saved
+  };
   store.setSetting = function (key, value) {
     const s = store.settings();
     const path = key.split('.');
@@ -160,11 +170,13 @@
   store.importData = function (json) {
     const data = JSON.parse(json);
     if (!data || data.app !== 'GuitarQuest' || !data.profile) throw new Error('This is not a GuitarQuest export.');
+    if (typeof data.profile !== 'object' || Array.isArray(data.profile)) throw new Error('This is not a GuitarQuest export.');
     const p = migrate(data.profile);
-    p.id = 'p' + Date.now().toString(36);
+    p.id = blankProfile().id;
     if (profiles.some((x) => x.name === p.name)) p.name += ' (imported)';
+    if (!S.set('p.' + p.id, p)) throw new Error('The browser storage is full: the profile was not imported.');
     profiles.push({ id: p.id, name: p.name });
-    S.set('profiles', profiles); S.set('p.' + p.id, p);
+    S.set('profiles', profiles);
     return store.load(p.id);
   };
 

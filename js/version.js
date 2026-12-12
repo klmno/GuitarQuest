@@ -2,9 +2,10 @@
  * also names the offline cache in sw.js, so installed copies pick up the new files. */
 (function (G) {
   'use strict';
-  G.GQ_VERSION = '1.17.0';
-  G.GQ_RELEASED = '2026-10-14';
+  G.GQ_VERSION = '1.18.0';
+  G.GQ_RELEASED = '2026-12-12';
   G.GQ_CHANGES = [
+    ['1.18.0', '2026-12-12', 'Much better note detection while strings still ring: after a strum, or in an arpeggio, the app now learns what was sounding and removes all of it (every string, not just the last few notes) before it reads the note you picked. A string picked again and a note an octave above a ringing one are told apart. Also fixed: the capo setting (lessons expected the wrong pitches with a capo), on-time notes counted as missed with a large latency calibration, the loop playhead jumping back a beat early, ties across bar lines in ABC, tabs with capital string names or fast runs, and several smaller problems.'],
     ['1.17.0', '2026-10-14', 'Palm mutes can be heard in Listen: muted notes now sound short, muffled and about half as loud, instead of a click too faint for laptop speakers. Tabs can also put the PM line right above the block, as many tabs on the web do.'],
     ['1.16.0', '2026-10-14', 'Creator: most errors now come with a suggested fix and a button to apply it, plus Fix all. New Tidy up button removes comments, lyrics, unused header lines, decorations and characters the app cannot read, keeping the notes the same. Ctrl+Z (Cmd+Z) undoes any of them.'],
     ['1.15.0', '2026-10-14', 'Creator: line numbers next to the text, with the lines that have an error (red) or a warning (yellow) marked, and the cursor line highlighted. Clicking a problem scrolls to its line. Also fixes the Learn page being wider than a phone screen.'],

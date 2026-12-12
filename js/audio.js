@@ -67,7 +67,15 @@
     return A.devices;
   };
 
-  A.open = async function (deviceId) {
+  // One open at a time: a second call (a double click on "Switch input") waits for the first, so two
+  // audio contexts never report the same notes twice.
+  let opening = Promise.resolve();
+  A.open = function (deviceId) {
+    const run = opening.then(() => openNow(deviceId));
+    opening = run.catch(() => {});
+    return run;
+  };
+  async function openNow(deviceId) {
     await A.close(true);
     const stream = await navigator.mediaDevices.getUserMedia(constraints(deviceId));
     const track = stream.getAudioTracks()[0];
@@ -76,7 +84,12 @@
     try { ctx = new AudioContext({ latencyHint: 'interactive', sampleRate: set.sampleRate || undefined }); }
     catch { ctx = new AudioContext({ latencyHint: 'interactive' }); }
     const url = guitarQuestWorkletUrl();
-    await ctx.audioWorklet.addModule(url);
+    try { await ctx.audioWorklet.addModule(url); }
+    catch (e) {   // don't leave the input (and the browser's recording mark) on
+      stream.getTracks().forEach((t) => t.stop());
+      try { await ctx.close(); } catch { /* closed */ }
+      throw e;
+    }
     if (url.startsWith('blob:')) URL.revokeObjectURL(url);
     const label0 = track.label || (A.devices.find((d) => d.deviceId === deviceId) || {}).label;
     const dev = store.device(label0 ? 'label:' + label0 : deviceId || set.deviceId || '');
@@ -113,13 +126,14 @@
     // noise floor at the start of the session (REQ-DET-7), unless one was measured recently for this device
     if (!dev.floorAt || Date.now() - dev.floorAt > 12 * 3600e3) A.measureFloor();
     return set;
-  };
+  }
 
   A.close = async function (quiet) {
     if (A.track) A.track.onended = null;
     if (A.stream) A.stream.getTracks().forEach((t) => t.stop());
     if (A.ctx) { try { await A.ctx.close(); } catch { /* closed */ } }
     Object.assign(A, { ctx: null, stream: null, track: null, source: null, node: null, pitch: null });
+    A.lastFloor = null; A.measuringFloor = false;   // both belong to the input that was open
     if (!quiet) A.emit('state', A.state());
   };
   function lost() {
@@ -131,7 +145,7 @@
 
   // ---- note detection options (Settings > Guitar input > Note detection; see js/worklet.js) ----
   // Defaults chosen with tests/detect-bench.js: spectral-flux onsets, hum filter found automatically,
-  // normal ringing-note removal, no pitch low-pass (it cost accuracy), two readings to confirm a note.
+  // ringing notes removed, no pitch low-pass (it cost accuracy), two readings to confirm a note.
   A.DETECT_DEFAULTS = { hum: 'auto', onset: 'flux', sens: 'normal', ring: 'normal', pitchLp: false, confirm: 2 };
   A.humFound = 0;   // mains hum found by the last noise-floor measurement (0, 50 or 60 Hz)
   A.detect = () => Object.assign({}, A.DETECT_DEFAULTS, (A.deviceId ? store.device(A.key()).detect : null) || {});

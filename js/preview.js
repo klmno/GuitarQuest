@@ -25,7 +25,7 @@
   const PM = (P.PM = { len: 0.8, t60: 0.45, lp: 0.35, gain: 1.4 });
   function pluck(ctx, midi, muted) {
     const tone = TONE(), electric = tone !== 'acoustic';
-    const key = ctx.sampleRate + '|' + midi + '|' + (muted ? PM.len + '/' + PM.t60 + '/' + PM.lp : 0) + '|' + (electric ? 'e' : 'a');
+    const key = ctx.sampleRate + '|' + (store.settings().a4 || 440) + '|' + midi + '|' + (muted ? PM.len + '/' + PM.t60 + '/' + PM.lp : 0) + '|' + (electric ? 'e' : 'a');
     if (cache.has(key)) return cache.get(key);
     const sr = ctx.sampleRate, f = T.midiToFreq(midi, store.settings().a4);
     const len = Math.round(sr * (muted ? PM.len : electric ? 2.8 : 2.4));
@@ -151,7 +151,7 @@
     const amp = makeAmp(base.ctx); amp.output.connect(bus);
     const c = { ctx: base.ctx, out: amp.input, bus };
     const s = store.settings();
-    const setup = { tuning: s.tuning, capo: s.capo };
+    const setup = { tuning: s.tuning, capo: +s.capo || 0 };
     const parsed = N.parseLevel(level, { setup, pos: opts.lockPos != null ? opts.lockPos : undefined });
     const bpm = opts.bpm || (level.ladder ? level.ladder.from : level.bpm || (parsed.meta && parsed.meta.bpm) || 80) * (opts.tempo || 1);
     const spb = 60 / bpm;
@@ -165,6 +165,7 @@
     const myJob = job;
     myJob.timer = setInterval(() => {
       if (myJob.stopped) return;
+      if (c.ctx.state === 'closed') { P.stop(); P.emit('end', level); return; }   // the input was unplugged or switched
       const horizon = c.ctx.currentTime + 0.25;
       while (beat < to && t0 + beat * spb < horizon) {
         const inBar = ((beat % parsed.beatsPerBar) + parsed.beatsPerBar) % parsed.beatsPerBar;
@@ -203,7 +204,7 @@
   P.render = function (level, seconds, sampleRate) {
     const sr = sampleRate || 48000, off = new OfflineAudioContext(2, Math.round(sr * seconds), sr);
     const amp = makeAmp(off); amp.output.connect(off.destination);
-    const s = store.settings(), setup = { tuning: s.tuning, capo: s.capo };
+    const s = store.settings(), setup = { tuning: s.tuning, capo: +s.capo || 0 };
     const parsed = N.parseLevel(level, { setup });
     const spb = 60 / (level.bpm || (parsed.meta && parsed.meta.bpm) || 80), c = { ctx: off, out: amp.input };
     for (const e of parsed.events) if (e.kind !== 'rest' && e.beat * spb < seconds) playEvent(c, e, 0.05 + e.beat * spb, spb, setup);

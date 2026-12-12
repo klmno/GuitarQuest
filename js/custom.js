@@ -7,7 +7,7 @@
   const CS = (GQ.custom = new GQ.Emitter());
   const KEY = 'customSongs';
 
-  CS.list = () => S.get(KEY, []);
+  CS.list = () => { const l = S.get(KEY, []); return Array.isArray(l) ? l : []; };
   CS.get = (id) => CS.list().find((s) => s.id === id) || null;
   const write = (list) => { const ok = S.set(KEY, list); CS.emit('change', list); return ok; };
 

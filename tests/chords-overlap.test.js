@@ -1,6 +1,7 @@
 // Chord changes while the previous chord is still ringing (no muting between strums).
 const { load } = require('./harness.js');
-const { ks } = require('./synth.js');
+const synth = require('./synth.js');
+const ks = process.env.GQ_SYNTH === 'real' ? synth.pluck : synth.ks;
 const GQ = load('util', 'theory', 'chords');
 const WORKLET = process.env.GQ_WORKLET || '../js/worklet.js';
 const sr = 48000;

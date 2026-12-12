@@ -16,7 +16,7 @@
     const status = h('p.msg');
     const tuningSel = h('select', { onchange: (e) => { store.setSetting('tuning', e.target.value); TU.reset(); drawStrings(); } },
       ...Object.entries(T.TUNINGS).map(([k, v]) => h('option', { value: k, selected: s.tuning === k }, v.name)));
-    const a4 = h('input', { type: 'number', min: 415, max: 466, step: 0.5, value: s.a4, onchange: (e) => store.setSetting('a4', GQ.clamp(+e.target.value || 440, 415, 466)) });
+    const a4 = h('input', { type: 'number', min: 415, max: 466, step: 0.5, value: s.a4, onchange: (e) => { const v = GQ.clamp(+e.target.value || 440, 415, 466); e.target.value = v; store.setSetting('a4', v); TU.reset(); drawStrings(); } });
     const strings = h('div.tstrings');
     function drawStrings() {
       strings.innerHTML = '';
@@ -131,7 +131,7 @@
           h('label.field', null, 'Sensitivity to new notes',
             sel('sens', [['low', 'Low: fewer false notes'], ['normal', 'Normal'], ['high', 'High: soft picking']])),
           h('label.field', null, 'Notes still ringing',
-            sel('ring', [['normal', 'Remove the last 3 for 2.5 s'], ['strong', 'Remove the last 5 for 4 s'], ['off', 'Don’t remove']])),
+            sel('ring', [['normal', 'Remove them before reading the new note'], ['off', 'Don’t remove']])),
           h('label.field', null, 'Confirm a pitch after',
             sel('confirm', [['2', 'Two readings (fast)'], ['3', 'Three readings (about 5 ms slower)']], (v) => +v)),
           h('label.inline', null, h('input', { type: 'checkbox', checked: !!d.pitchLp, onchange: (e) => A.setDetect({ pitchLp: e.target.checked }) }),
@@ -201,8 +201,8 @@
     sections.push(h('section.card', null, h('h2', null, 'Instrument'),
       h('div.grid2', { style: { marginTop: '.6rem' } },
         h('label.field', null, 'Tuning', h('select', { onchange: set('tuning') }, ...Object.entries(T.TUNINGS).map(([k, v]) => h('option', { value: k, selected: s.tuning === k }, v.name)))),
-        h('label.field', null, 'Capo', h('select', { onchange: set('capo') }, ...Array.from({ length: 10 }, (_, i) => h('option', { value: i, selected: s.capo === i }, i ? 'Fret ' + i : 'No capo')))),
-        h('label.field', null, 'Reference pitch A4 (Hz)', h('input', { type: 'number', min: 415, max: 466, step: 0.5, value: s.a4, onchange: set('a4') })),
+        h('label.field', null, 'Capo', h('select', { onchange: (e) => store.setSetting('capo', +e.target.value || 0) }, ...Array.from({ length: 10 }, (_, i) => h('option', { value: i, selected: (+s.capo || 0) === i }, i ? 'Fret ' + i : 'No capo')))),
+        h('label.field', null, 'Reference pitch A4 (Hz)', h('input', { type: 'number', min: 415, max: 466, step: 0.5, value: s.a4, onchange: (e) => { const v = GQ.clamp(+e.target.value || 440, 415, 466); e.target.value = v; store.setSetting('a4', v); TU.reset(); } })),
         h('label.inline', null, h('input', { type: 'checkbox', checked: s.leftHanded, onchange: set('leftHanded') }), 'Left-handed (mirror the neck and chord boxes)'),
         h('label.inline', null, h('input', { type: 'checkbox', checked: !!s.flipStrings, onchange: set('flipStrings') }), 'Flip the fretboard and tab (low E string on top, as you see the neck when you look down)')),
       h('p.small.muted', null, 'Lessons keep the same shapes; the pitches the app expects follow your tuning and capo.')));
@@ -295,6 +295,6 @@
     if (args[0] === 'input') inputCard.scrollIntoView();
     if (args[0] === 'folder') folderCard.scrollIntoView();
     if (args[0] === 'shortcuts') skCard.scrollIntoView();
-    return { destroy() { offState(); offLearn(); offSk(); KS.cancel(); offFolder.forEach((f) => f()); offDetect.forEach((f) => f()); } };
+    return { destroy() { offState(); offLearn(); offSk(); KS.cancel(); CT.cancel(); offFolder.forEach((f) => f()); offDetect.forEach((f) => f()); } };
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -7,7 +7,7 @@
   // ---------- helpers ----------
   UI.stars = (n) => '★'.repeat(n) + '☆'.repeat(3 - n);
   UI.toast = function (text, ms) {
-    for (const old of document.querySelectorAll('.toast')) old.remove();
+    for (const old of document.querySelectorAll('.toast:not(.sticky)')) old.remove();   // sticky ones hold a button (Reload, Allow)
     const t = h('div.toast', { role: 'status' }, text);
     document.body.append(t);
     setTimeout(() => t.remove(), ms || 3200);
@@ -314,15 +314,16 @@
   A.on('resumed', () => UI.toast('Welcome back. Latency can change after the app was in the background: redo the calibration in Settings if timing feels off.', 5000));
   A.on('floor-start', () => UI.toast('Measuring noise for 2 seconds: keep the strings quiet.', 2200));
   A.on('floor', (m) => UI.toast(`Noise gate set to ${Math.round(m.gate)} dBFS.` + (m.humHz ? ` Mains hum found at ${m.humHz} Hz: filtered out.` : ''), m.humHz ? 4000 : 2200));
-  A.on('state', () => { if (A.ctx) UI.alerts.innerHTML = ''; });
+  A.on('state', () => { if (A.ctx) for (const b of [...UI.alerts.children]) if (!b.classList.contains('keep')) b.remove(); });
   GQ.controls.on('action', (a) => { if (UI.current && UI.current.onAction) UI.current.onAction(a); });
 
   UI.start = function () {
     document.body.prepend(topbar());
     if (!GQ.storage.set('probe', Date.now()) || GQ.storage.get('probe', null) == null)
-      UI.alerts.append(UI.banner('bad', 'This browser is not saving anything (private window, or Safari opening the file directly). Progress will be lost: open the app from localhost or its https address instead.'));
+      UI.alerts.append(Object.assign(UI.banner('bad', 'This browser is not saving anything (private window, or Safari opening the file directly). Progress will be lost: open the app from localhost or its https address instead.'), { className: 'banner bad keep' }));
     UI.applyDisplay();
     store.on('settings', (e) => { if (e.key === 'displaySize') UI.applyDisplay(); });
+    store.on('storage-full', () => UI.alerts.append(Object.assign(UI.banner('bad', 'The browser storage is full, so new progress is not being saved. Export your profile (Settings) and delete songs or profiles you no longer need.'), { className: 'banner bad keep' })));
     store.on('profile', () => { UI.refreshProfileChip(); UI.applyDisplay(); });
     window.addEventListener('hashchange', route);
     if (UI.needsPick()) history.replaceState(null, '', '#/profiles/pick');

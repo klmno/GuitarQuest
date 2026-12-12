@@ -31,4 +31,39 @@ function mix(sr, events, total, {hum=0, noise=0, drive=0}={}){
   }
   return out;
 }
-module.exports={ks,mix};
+// A more realistic electric-guitar string, by additive synthesis: stretched (inharmonic) partials,
+// pick and pickup position, treble that dies faster, two slightly detuned polarisations (beating),
+// a pitch that starts a few cents sharp, and a short pick click. Harder for a detector than ks():
+// comb filters at k/P only partly cancel it, and it stays bright while it rings.
+function pluck(freq, sr, dur, amp=0.5, seed=1){
+  const N = Math.round(dur*sr), out = new Float32Array(N);
+  let s = seed*7919+13; const rnd=()=>{ s=(s*16807)%2147483647; return s/2147483647; };
+  const B = (freq < 200 ? 1.2e-4 : 4e-5) * (0.7 + 0.6*rnd());        // inharmonicity (wound strings more)
+  const pick = 0.12 + 0.1*rnd(), pu = 0.16 + 0.06*rnd();            // pick and pickup position along the string
+  const t60 = 5.5 - 2.5*Math.min(1, freq/660);                       // seconds, fundamental
+  const sharp = 0.0025*(0.5+rnd()), glide = 0.12;                    // starts up to ~4 cents sharp
+  const det = 0.0006*(0.5+rnd());                                    // second polarisation, ~1 cent away
+  const TWO_PI = 2*Math.PI;
+  let peak = 0;
+  for(let k=1; k*freq*Math.sqrt(1+B*k*k) < Math.min(7000, 0.45*sr); k++){
+    const fk = k*freq*Math.sqrt(1+B*k*k);
+    const a = Math.abs(Math.sin(k*Math.PI*pick)*Math.sin(k*Math.PI*pu))/k / (1 + Math.pow(fk/4500, 2)); // pickup + tone roll-off
+    if (a < 1e-4) continue;
+    const tk = t60/(1 + 0.25*(k-1) + Math.pow(fk/2500, 2)), dk = Math.log(1000)/tk;
+    const ph1 = TWO_PI*rnd(), ph2 = TWO_PI*rnd(), mix2 = 0.35;
+    let p1 = ph1, p2 = ph2;
+    for(let n=0;n<N;n++){
+      const t = n/sr, f = fk*(1 + sharp*Math.exp(-t/glide)), e = a*Math.exp(-dk*t);
+      p1 += TWO_PI*f/sr; p2 += TWO_PI*f*(1+det)/sr;
+      out[n] += e*(Math.sin(p1) + mix2*Math.sin(p2));
+    }
+  }
+  // pick click: 4 ms of filtered noise
+  let lp = 0;
+  for(let n=0;n<Math.min(N, Math.round(0.004*sr));n++){ lp += 0.5*((rnd()*2-1) - lp); out[n] += 0.25*lp*(1 - n/(0.004*sr)); }
+  const at = Math.round(0.0015*sr);
+  for(let n=0;n<N;n++){ if(n<at) out[n] *= n/at; const v=Math.abs(out[n]); if(v>peak) peak=v; }
+  for(let n=0;n<N;n++) out[n] *= amp/(peak||1);
+  return out;
+}
+module.exports={ks,mix,pluck};

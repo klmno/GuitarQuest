@@ -134,6 +134,8 @@ label.inline { display: inline-flex; align-items: center; gap: .45rem; font-size
 .chordcard { display: flex; flex-direction: column; align-items: center; justify-content: center; min-width: 11rem; }
 .chordcard .soon { font-size: .75rem; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
 .chordbox { width: calc(10rem); height: auto; }
+/* phones: the chord box goes under the meters instead of squeezing them */
+@media (max-width: 600px) { .feedrow { grid-template-columns: minmax(0, 1fr); } .heard { font-size: 3rem; min-width: 4.5rem; } }
 .chordbox .cb-name { fill: var(--text); font: 800 20px var(--font); }
 .chordbox .cb-line { stroke: #6d737c; stroke-width: 1.4; }
 .chordbox .cb-nut { fill: var(--text); }

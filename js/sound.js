@@ -65,7 +65,7 @@
   };
   S.bass = function (t, midi, dur, dest) {
     const ctx = A().ctx, o = ctx.createOscillator(), lp = ctx.createBiquadFilter(), g = ctx.createGain();
-    o.type = 'sawtooth'; o.frequency.value = T.midiToFreq(midi);
+    o.type = 'sawtooth'; o.frequency.value = T.midiToFreq(midi, GQ.store.settings().a4);
     lp.type = 'lowpass'; lp.frequency.value = 500; lp.Q.value = 2;
     g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(0.32, t + 0.01);
     g.gain.setTargetAtTime(0.0001, t + dur * 0.8, 0.05);
@@ -78,7 +78,7 @@
     g.gain.setTargetAtTime(0.0001, t + dur * 0.9, 0.08);
     lp.connect(g).connect(dest);
     for (const m of midis) {
-      const o = ctx.createOscillator(); o.type = 'triangle'; o.frequency.value = T.midiToFreq(m);
+      const o = ctx.createOscillator(); o.type = 'triangle'; o.frequency.value = T.midiToFreq(m, GQ.store.settings().a4);
       o.connect(lp); o.start(t); o.stop(t + dur + 0.5);
     }
   };

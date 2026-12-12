@@ -92,8 +92,11 @@
     if (editId && !song) { main.append(h('div.card', null, 'That song is not in this browser any more. ', h('a', { href: '#/creator' }, 'Start a new one'))); return; }
     const draft = GQ.storage.get('creatorDraft', null);
     // each song is written either in ABC or as guitar tab
-    let fmt = song ? GQ.custom.formatOf(song) : draft && !draft.id && draft.format === 'tab' ? 'tab' : 'abc';
-    let text = song ? GQ.custom.textOf(song) : draft && !draft.id ? draft.abc : TEMPLATE;
+    // unsaved work comes back: the draft of a new song on the empty Creator, the draft of a saved song when that song is opened
+    const mine = draft && typeof draft.abc === 'string' && (song ? draft.id === song.id : !draft.id);
+    let fmt = mine ? (draft.format === 'tab' ? 'tab' : 'abc') : song ? GQ.custom.formatOf(song) : 'abc';
+    let text = mine ? draft.abc : song ? GQ.custom.textOf(song) : TEMPLATE;
+    let ready = false;   // opening a song must not replace the stored draft: only an edit does
     let savedText = song ? GQ.custom.textOf(song) : null;
     const templateOf = (f) => (f === 'tab' ? GQ.tab.TEMPLATE : TEMPLATE);
     const parse = (t) => GQ.custom.parse(t, fmt);
@@ -214,7 +217,7 @@
       text = t;
       if (replaceEditor) { const at = ta.selectionStart; ta.value = t; ta.selectionStart = ta.selectionEnd = Math.min(at, t.length); }
       parsed = parse(text);
-      GQ.storage.set('creatorDraft', { id: song ? song.id : null, abc: text, format: fmt, at: Date.now() });
+      if (ready) GQ.storage.set('creatorDraft', { id: song ? song.id : null, abc: text, format: fmt, at: Date.now() });
       refresh();
     }
     function refresh() {
@@ -457,6 +460,7 @@
       R.fretboard(fb, Object.assign(fbOpts(), { markers, lefty: s.leftHanded }));
     };
     setFormat(fmt);
+    ready = true;
     // keep the preview following the cursor when typing
     ta.addEventListener('click', () => {
       const lineNo = ta.value.slice(0, ta.selectionStart).split('\n').length;
